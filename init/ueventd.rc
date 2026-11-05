@@ -431,6 +431,9 @@ subsystem mem_buf_vm
 /sys/class/leds/blue     delay_off    0640    system    system
 /sys/class/leds/blue     breath       0640    system    system
 /sys/class/leds/blue     trigger      0640    system    system
+/sys/class/leds/led:torch_0     brightness   0660    system    camera
+/sys/class/leds/led:switch_2    brightness   0660    system    camera
+/sys/class/leds/led:switch_2    trigger      0660    system    camera
 
 # NPU device
 /dev/msm_npu             0644   system     system
