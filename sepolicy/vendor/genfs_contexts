@@ -1,0 +1,2 @@
+# Touchscreen
+genfscon sysfs /devices/platform/soc/a8c000.spi/spi_master/spi0/spi0.2/touchscreen    u:object_r:vendor_sysfs_touchpanel:s0
