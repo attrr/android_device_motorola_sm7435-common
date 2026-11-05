@@ -13,7 +13,11 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <string>
+#include <thread>
 
 #include "common/CameraProviderExtension.h"
 
@@ -56,30 +60,90 @@ int32_t getTorchMaxStrengthLevelExt() {
     return kMaxLevel;
 }
 
-int32_t getTorchStrengthLevelExt() {
-    std::string value;
-    int32_t current;
+// Applying a level blinks the torch, so wait until the level stops changing,
+// e.g. while a slider is being dragged.
+static constexpr auto kSettleTime = std::chrono::milliseconds(150);
 
-    if (!ReadFileToString(kTorchPath, &value) || !ParseInt(Trim(value), &current) ||
-        current <= 0) {
-        return kDefaultLevel;
+static std::mutex sLock;
+static std::condition_variable sCond;
+// Level waiting to be applied, 0 if none
+static int32_t sPendingLevel = 0;
+static std::chrono::steady_clock::time_point sPendingTime;
+
+static int32_t readInt(const char* path) {
+    std::string value;
+    int32_t result;
+
+    if (!ReadFileToString(path, &value) || !ParseInt(Trim(value), &result)) {
+        return 0;
     }
+
+    return result;
+}
+
+static int32_t readTorchCurrent() {
+    return readInt(kTorchPath);
+}
+
+static void applyTorchStrengthLevel(int32_t level) {
+    int32_t current = level * kStepMa;
+
+    // Already turned off by the HAL, or already lit at this current, e.g.
+    // right after the HAL turned it on.
+    if (readInt(kSwitchPath) == 0 || readTorchCurrent() == current) return;
+
+    // The driver only programs the current when the switch is turned on,
+    // so turn it off first since the HAL has already lit the torch. Writing 0
+    // also detaches the switch from its trigger, so attach it again or the
+    // HAL can no longer turn the torch off.
+    if (!WriteStringToFile("0", kSwitchPath) ||
+        !WriteStringToFile(std::to_string(current), kTorchPath) ||
+        !WriteStringToFile("1", kSwitchPath) ||
+        !WriteStringToFile(kSwitchTrigger, kSwitchTriggerPath)) {
+        PLOG(ERROR) << "Failed to set torch strength to " << level;
+    }
+}
+
+static void torchWorker() {
+    std::unique_lock<std::mutex> lock(sLock);
+
+    while (true) {
+        sCond.wait(lock, [] { return sPendingLevel != 0; });
+
+        // Restart the wait whenever the level changes or is dropped.
+        if (sCond.wait_until(lock, sPendingTime + kSettleTime) != std::cv_status::timeout ||
+            sPendingLevel == 0 ||
+            std::chrono::steady_clock::now() < sPendingTime + kSettleTime) {
+            continue;
+        }
+
+        int32_t level = sPendingLevel;
+        sPendingLevel = 0;
+        // Keep holding the lock so that turning the torch off waits for this.
+        applyTorchStrengthLevel(level);
+    }
+}
+
+int32_t getTorchStrengthLevelExt() {
+    {
+        std::lock_guard<std::mutex> lock(sLock);
+        if (sPendingLevel != 0) return sPendingLevel;
+    }
+
+    int32_t current = readTorchCurrent();
+    if (current <= 0) return kDefaultLevel;
 
     return std::clamp((current + kStepMa / 2) / kStepMa, 1, kMaxLevel);
 }
 
 void setTorchStrengthLevelExt(int32_t torchStrength, bool enabled) {
-    // The HAL turns the torch off by itself.
-    if (!enabled) return;
+    static std::once_flag sWorkerStarted;
+    std::call_once(sWorkerStarted, [] { std::thread(torchWorker).detach(); });
 
-    // The driver only programs the current when the switch is turned on,
-    // so turn it off first if the HAL has already lit the torch. Writing 0
-    // also detaches the switch from its trigger, so attach it again or the
-    // HAL can no longer turn the torch off.
-    if (!WriteStringToFile("0", kSwitchPath) ||
-        !WriteStringToFile(std::to_string(torchStrength * kStepMa), kTorchPath) ||
-        !WriteStringToFile("1", kSwitchPath) ||
-        !WriteStringToFile(kSwitchTrigger, kSwitchTriggerPath)) {
-        PLOG(ERROR) << "Failed to set torch strength to " << torchStrength;
-    }
+    std::lock_guard<std::mutex> lock(sLock);
+    // The HAL turns the torch off by itself, just make sure that a pending
+    // level does not turn it back on.
+    sPendingLevel = enabled ? torchStrength : 0;
+    sPendingTime = std::chrono::steady_clock::now();
+    sCond.notify_all();
 }
