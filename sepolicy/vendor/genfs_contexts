@@ -1,2 +1,5 @@
 # Touchscreen
 genfscon sysfs /devices/platform/soc/a8c000.spi/spi_master/spi0/spi0.2/touchscreen    u:object_r:vendor_sysfs_touchpanel:s0
+
+# NFC
+genfscon sysfs /devices/platform/soc/a80000.i2c/i2c-2/2-0028/wakeup    u:object_r:sysfs_wakeup:s0
